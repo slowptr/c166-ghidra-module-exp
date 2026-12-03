@@ -83,7 +83,7 @@ public class RegOffsetAddr extends InjectPayloadCallother {
 		long offset = offsetInput.getOffset();
 
 		// Use instruction address to create unique temp addresses
-		long uniqueOffset = uniqueBase + ((currentAddr.getOffset() & 0xFFFFFF) >> 1) * 16;
+		long uniqueOffset = uniqueBase + ((currentAddr.getOffset() & 0xFFFFFF) >> 1) * 128;
 
 		// EXTP / EXTS overrides take precedence over the stack-pointer
 		// special case. With a segment override active in front of a
@@ -189,6 +189,10 @@ public class RegOffsetAddr extends InjectPayloadCallother {
 		if (extpEnVal != null && extpEnVal == 1L) {
 			Long extp = readStoredContext(progCtx, "ExtpValue", addr);
 			if (extp == null) extp = readContext(progCtx, "Extp", addr);
+			if (extp == null || extp == 0L) {
+				return emitLatched(program, addr, reg, offset & 0x3FFF, "ExtpValue", 0x3FF, 14, 0x3FFF,
+						output, constSpace, uniqueSpace, uniqueOffset);
+			}
 			if (extp != null) {
 				return emitPagedSegment(addr, reg, offset & 0x3FFF, extp & 0x3FFL,
 						output, constSpace, uniqueSpace, uniqueOffset);
@@ -201,6 +205,10 @@ public class RegOffsetAddr extends InjectPayloadCallother {
 		if (extsEnVal != null && extsEnVal == 1L) {
 			Long exts = readStoredContext(progCtx, "ExtsValue", addr);
 			if (exts == null) exts = readContext(progCtx, "Exts", addr);
+			if (exts == null || exts == 0L) {
+				return emitLatched(program, addr, reg, offset & 0xFFFF, "ExtsValue", 0xFF, 16, 0xFFFF,
+						output, constSpace, uniqueSpace, uniqueOffset);
+			}
 			if (exts != null) {
 				return emitSegmentShift16(addr, reg, offset & 0xFFFFL, exts & 0xFFL,
 						output, constSpace, uniqueSpace, uniqueOffset);
@@ -208,20 +216,108 @@ public class RegOffsetAddr extends InjectPayloadCallother {
 			return emitRawFallback(addr, reg, offset, output, constSpace, uniqueSpace, uniqueOffset);
 		}
 
-		// 3. DPP-paged (default)
-		int dppIndex = (int) ((offset >> 14) & 3);
-		Long dppValue = getDppValue(program, addr, dppIndex);
-		if (dppValue != null) {
-			if (offset >= STACK_THRESHOLD) {
+		// 3. DPP-paged (default). A large immediate is an array base and selects
+		// the DPP, as compilers emit it. Otherwise the register is the pointer,
+		// and bits 15..14 of the effective address (reg + offset) select the DPP.
+		Long[] dpp = new Long[4];
+		boolean anyDpp = false;
+		for (int index = 0; index < 4; index++) {
+			dpp[index] = getDppValue(program, addr, index);
+			anyDpp |= dpp[index] != null;
+		}
+		if (offset >= STACK_THRESHOLD) {
+			Long dppValue = dpp[(int) ((offset >> 14) & 3)];
+			if (dppValue != null) {
 				return emitIndexedPagedAddress(addr, reg, offset & 0x3FFF, dppValue,
 						output, constSpace, uniqueSpace, uniqueOffset);
 			}
-			return emitPagedSegment(addr, reg, offset & 0x3FFF, dppValue,
-					output, constSpace, uniqueSpace, uniqueOffset);
+		}
+		else if (anyDpp) {
+			return emitSelectedPage(program, addr, reg, offset, dpp, output,
+					constSpace, uniqueSpace, uniqueOffset);
 		}
 
 		// 4. Nothing known — raw 16-bit fallback
 		return emitRawFallback(addr, reg, offset, output, constSpace, uniqueSpace, uniqueOffset);
+	}
+
+	/**
+	 * Register-form EXTP or EXTS: the page or segment is the value that the EXT
+	 * instruction latched into ExtpValue or ExtsValue.
+	 * {@code output = (zext(latched & mask) << shift) + zext((reg + offset) & low)}
+	 */
+	private PcodeOp[] emitLatched(Program program, Address addr, Varnode reg, long offset, String latch,
+			long mask, int shift, long low, Varnode output, AddressSpace constSpace,
+			AddressSpace uniqueSpace, long uniqueOffset) {
+		Register register = program.getRegister(latch);
+		Varnode value = new Varnode(register.getAddress(), register.getMinimumByteSize());
+		Varnode sum = new Varnode(uniqueSpace.getAddress(uniqueOffset), 2);
+		Varnode inPage = new Varnode(uniqueSpace.getAddress(uniqueOffset + 4), 2);
+		Varnode wideOffset = new Varnode(uniqueSpace.getAddress(uniqueOffset + 8), 3);
+		Varnode masked = new Varnode(uniqueSpace.getAddress(uniqueOffset + 12), value.getSize());
+		Varnode wide = new Varnode(uniqueSpace.getAddress(uniqueOffset + 16), 3);
+		Varnode base = new Varnode(uniqueSpace.getAddress(uniqueOffset + 20), 3);
+		return new PcodeOp[] {
+			new PcodeOp(addr, 0, PcodeOp.INT_ADD, new Varnode[] { reg, new Varnode(constSpace.getAddress(offset), 2) }, sum),
+			new PcodeOp(addr, 1, PcodeOp.INT_AND, new Varnode[] { sum, new Varnode(constSpace.getAddress(low), 2) }, inPage),
+			new PcodeOp(addr, 2, PcodeOp.INT_ZEXT, new Varnode[] { inPage }, wideOffset),
+			new PcodeOp(addr, 3, PcodeOp.INT_AND, new Varnode[] { value, new Varnode(constSpace.getAddress(mask), value.getSize()) }, masked),
+			new PcodeOp(addr, 4, PcodeOp.INT_ZEXT, new Varnode[] { masked }, wide),
+			new PcodeOp(addr, 5, PcodeOp.INT_LEFT, new Varnode[] { wide, new Varnode(constSpace.getAddress(shift), 4) }, base),
+			new PcodeOp(addr, 6, PcodeOp.INT_ADD, new Varnode[] { base, wideOffset }, output),
+		};
+	}
+
+	/**
+	 * Emit the hardware DPP selection for a register pointer:
+	 * {@code sum = reg + offset; page = DPP[sum >> 14];
+	 * output = (zext(page) << 14) + zext(sum & 0x3fff)}.
+	 * A DPP with a known context value is a constant, otherwise the DPP register.
+	 * With a known pointer the decompiler folds this to one physical address.
+	 */
+	private PcodeOp[] emitSelectedPage(Program program, Address addr, Varnode reg, long offset,
+			Long[] dpp, Varnode output, AddressSpace constSpace, AddressSpace uniqueSpace,
+			long uniqueOffset) {
+		java.util.List<PcodeOp> ops = new java.util.ArrayList<>();
+		long temp = uniqueOffset;
+		Varnode sum = new Varnode(uniqueSpace.getAddress(temp), 2);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ADD,
+				new Varnode[] { reg, new Varnode(constSpace.getAddress(offset & 0xFFFFL), 2) }, sum));
+		Varnode select = new Varnode(uniqueSpace.getAddress(temp += 4), 2);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_RIGHT,
+				new Varnode[] { sum, new Varnode(constSpace.getAddress(14), 4) }, select));
+		Varnode page = null;
+		for (int index = 0; index < 4; index++) {
+			Varnode value = dpp[index] != null
+					? new Varnode(constSpace.getAddress(dpp[index]), 2)
+					: new Varnode(program.getRegister("DPP" + index).getAddress(), 2);
+			Varnode equal = new Varnode(uniqueSpace.getAddress(temp += 4), 1);
+			ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_EQUAL,
+					new Varnode[] { select, new Varnode(constSpace.getAddress(index), 2) }, equal));
+			Varnode wide = new Varnode(uniqueSpace.getAddress(temp += 4), 2);
+			ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ZEXT, new Varnode[] { equal }, wide));
+			Varnode part = new Varnode(uniqueSpace.getAddress(temp += 4), 2);
+			ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_MULT, new Varnode[] { wide, value }, part));
+			if (page == null) {
+				page = part;
+				continue;
+			}
+			Varnode total = new Varnode(uniqueSpace.getAddress(temp += 4), 2);
+			ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ADD, new Varnode[] { page, part }, total));
+			page = total;
+		}
+		Varnode inPage = new Varnode(uniqueSpace.getAddress(temp += 4), 2);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_AND,
+				new Varnode[] { sum, new Varnode(constSpace.getAddress(0x3FFF), 2) }, inPage));
+		Varnode widePage = new Varnode(uniqueSpace.getAddress(temp += 4), 3);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ZEXT, new Varnode[] { page }, widePage));
+		Varnode base = new Varnode(uniqueSpace.getAddress(temp += 4), 3);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_LEFT,
+				new Varnode[] { widePage, new Varnode(constSpace.getAddress(14), 4) }, base));
+		Varnode wideOffset = new Varnode(uniqueSpace.getAddress(temp += 4), 3);
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ZEXT, new Varnode[] { inPage }, wideOffset));
+		ops.add(new PcodeOp(addr, ops.size(), PcodeOp.INT_ADD, new Varnode[] { base, wideOffset }, output));
+		return ops.toArray(new PcodeOp[0]);
 	}
 
 	/**

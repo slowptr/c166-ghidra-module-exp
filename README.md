@@ -37,6 +37,14 @@ DPP3: 0xC000-0xFFFF
 
 The module attempts to resolve these translations automatically, though manual intervention may be needed in some cases.
 
+Address rules that the module follows:
+
+- A register pointer (`[Rw]`, `[Rw+]`, `[-Rw]`, `[Rw+#small]`, and the short `[Rwi]` forms) selects its DPP with bits 15..14 of the effective address `Rw + offset`. A DPP without a known context value is read from the DPP register.
+- A large immediate in `[Rw+#data16]` is an array base and selects the DPP.
+- `EXTP Rw` and `EXTS Rw` latch the register value. Accesses in the window use that page or segment, also when the register value is only known in the decompiler.
+- DPP0-3, PSW, MDC, and SP accessed by address are the registers. A bit instruction on PSW reads and writes the flags that the condition codes use.
+- `PUSH`, `POP`, `SCXT`, `PCALL`, and `RETP` use the system stack pointer SP. The user stack pointer r0 does not change.
+
 ## Installation
 
 1. **Download** the latest `.zip` from [Releases](https://github.com/keyhana/c166-ghidra-module/releases)

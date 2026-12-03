@@ -25,9 +25,6 @@
                 res = (zext(base) << 14) | zext(inner);
             ]]></body>
         </pcode>
-        <constresolve>
-            <register name="DPP0"/>
-        </constresolve>
     </segmentop>
 
     <register_data>

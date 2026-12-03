@@ -1,0 +1,9 @@
+===== 000000 =====
+
+ushort RESET_VECTOR(short param_1)
+
+{
+  ushort in_PSW;
+
+  return in_PSW & 0xffe0 | (ushort)(param_1 < 0) | (ushort)(param_1 == 0) << 3;
+}

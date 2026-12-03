@@ -75,7 +75,7 @@ public class SwitchLoad extends InjectPayloadCallother {
 			// The mask is needed because segmentop no longer masks (for indirect access support)
 			Long dppValue = getDppForPointer(program, currentAddr, ptrInput);
 			if (dppValue == null) {
-				dppValue = 0L; // Default to DPP0
+				return plainLoad(currentAddr, ptrInput, output, ramSpace, constSpace);
 			}
 			
 			int seqnum = 0;
@@ -106,17 +106,16 @@ public class SwitchLoad extends InjectPayloadCallother {
 			ops[2] = new PcodeOp(currentAddr, seqnum++, PcodeOp.LOAD, loadInputs, output);
 			
 			return ops;
-		} else {
-			// Not a switch - do normal load: output = *ptr
-			int seqnum = 0;
-			PcodeOp[] ops = new PcodeOp[1];
-			
-			Varnode spaceId = new Varnode(constSpace.getAddress(ramSpace.getSpaceID()), 4);
-			Varnode[] loadInputs = new Varnode[] { spaceId, ptrInput };
-			ops[0] = new PcodeOp(currentAddr, seqnum++, PcodeOp.LOAD, loadInputs, output);
-			
-			return ops;
 		}
+		return plainLoad(currentAddr, ptrInput, output, ramSpace, constSpace);
+	}
+
+	// Without a known DPP for the table, load through the raw pointer. A DPP index
+	// is not a page value and gives a wrong table address.
+	private PcodeOp[] plainLoad(Address addr, Varnode ptr, Varnode output, AddressSpace ramSpace,
+			AddressSpace constSpace) {
+		Varnode spaceId = new Varnode(constSpace.getAddress(ramSpace.getSpaceID()), 4);
+		return new PcodeOp[] { new PcodeOp(addr, 0, PcodeOp.LOAD, new Varnode[] { spaceId, ptr }, output) };
 	}
 	
 	/**
@@ -178,7 +177,7 @@ public class SwitchLoad extends InjectPayloadCallother {
 										return dppValue.longValue() & 0x3FFL;
 									}
 								}
-								return (long) dppIndex; // Fallback to index as value
+								return null;
 							}
 						}
 					}

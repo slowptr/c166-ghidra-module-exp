@@ -1,0 +1,7 @@
+===== 000000 =====
+
+undefined2 RESET_VECTOR(void)
+
+{
+  return CONCAT11(DAT_810120,DAT_480016);
+}

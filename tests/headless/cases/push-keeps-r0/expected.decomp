@@ -1,0 +1,11 @@
+===== 000000 =====
+
+undefined4 RESET_VECTOR(undefined2 unaff_00000002)
+
+{
+  undefined2 in_r5;
+  short in_SP;
+
+  *(undefined2 *)(uint3)(in_SP - 2U) = in_r5;
+  return CONCAT22(*(undefined2 *)(uint3)(in_SP - 2U),unaff_00000002);
+}

@@ -16,7 +16,7 @@ define register offset=0 size=1
 	[ RL0 RH0 RL1 RH1 RL2 RH2 RL3 RH3 RL4 RH4 RL5 RH5 RL6 RH6 RL7 RH7 ];
 
 define register offset=0xFE00 size=2 [ DPP0 DPP1 DPP2 DPP3 CSP _ MDH MDL ];
-define register offset=0xFE10 size=2 [ CP ];
+define register offset=0xFE10 size=2 [ CP SP ];
 define register offset=0xFF0E size=2 [ MDC ];
 define register offset=0xFF10 size=2 [ PSW ];
 define register offset=0x58 size=2 [ ExtpValue ];
@@ -119,16 +119,21 @@ macro setDivFlags(a) {
 	$(PSW_E) = 0;
 }
 
+# PUSH, POP, SCXT, PCALL, and RETP use the system stack pointer SP, not the
+# user stack pointer r0. The system stack is in internal RAM, so the physical
+# address is zext(SP). The operand is read before SP changes (ISM order), so
+# PUSH SP and SCXT SP save the old SP.
 macro Push(a) {
-	r0 = r0 - 2;
-	local sp_push:3 = segment(0:2, r0);
-	*:2 sp_push = a;
+	local value:2 = a;
+	SP = SP - 2;
+	local sp_push:3 = zext(SP);
+	*:2 sp_push = value;
 }
 
 macro Pop(a) {
-	local sp_pop:3 = segment(0:2, r0);
+	local sp_pop:3 = zext(SP);
+	SP = SP + 2;
 	a = *:2 sp_pop;
-	r0 = r0 + 2;
 }
 
 macro ReturnIntra() {
@@ -193,20 +198,20 @@ attach variables [ rwi ] [ r0 r1 r2 r3 ];
 DataImmW: "#"^data16  is data16 { export *[const]:2 data16; }
 DataImmB: "#"^data16  is data16 { export *[const]:1 data16; }
 
-# r0 (stack pointer) - direct access (rwi & rwi=0: define first, then constrain)
-IndexImmW: [rwi] is rwi & rwi=0 & idx_imm=1 & idx_mode=0 { export *:2 rwi; }
-IndexImmW: [rwi^"+"] is rwi & rwi=0 & idx_imm=1 & idx_mode=1 { export *:2 rwi; rwi = rwi + 2; }
-# Other registers - use segment
-IndexImmW: [rwi] is idx_imm=1 & idx_mode=0 & rwi { local addr:3 = segment(0:2, rwi); export *:2 addr; }
-IndexImmW: [rwi^"+"] is idx_imm=1 & idx_mode=1 & rwi { local addr:3 = segment(0:2, rwi); export *:2 addr; rwi = rwi + 2; }
+# r0 (user stack pointer) - direct access without an EXTP/EXTS override, as for RwmIndW
+IndexImmW: [rwi] is Counter=0 & ExtpEn=0 & ExtsEn=0 & rwi & rwi=0 & idx_imm=1 & idx_mode=0 { export *:2 rwi; }
+IndexImmW: [rwi^"+"] is Counter=0 & ExtpEn=0 & ExtsEn=0 & rwi & rwi=0 & idx_imm=1 & idx_mode=1 { local addr:2 = rwi; rwi = rwi + 2; export *:2 addr; }
+# Other registers - DPP, EXTP, and EXTS translation as for RwmIndW
+IndexImmW: [rwi] is idx_imm=1 & idx_mode=0 & rwi { local addr:3 = c166_reg_offset_addr(rwi, 0:2); export *:2 addr; }
+IndexImmW: [rwi^"+"] is idx_imm=1 & idx_mode=1 & rwi { local addr:3 = c166_reg_offset_addr(rwi, 0:2); export *:2 addr; rwi = rwi + 2; }
 IndexImmW: "#"^data3 is idx_imm=0 & data3 { export *[const]:2 data3; }
 
-# r0 (stack pointer) - direct access for bytes (rwi & rwi=0: define first, then constrain)
-IndexImmB: [rwi] is rwi & rwi=0 & idx_imm=1 & idx_mode=0 { export *:1 rwi; }
-IndexImmB: [rwi^"+"] is rwi & rwi=0 & idx_imm=1 & idx_mode=1 { export *:1 rwi; rwi = rwi + 1; }
-# Other registers - use segment for bytes
-IndexImmB: [rwi] is idx_imm=1 & idx_mode=0 & rwi { local addr:3 = segment(0:2, rwi); export *:1 addr; }
-IndexImmB: [rwi^"+"] is idx_imm=1 & idx_mode=1 & rwi { local addr:3 = segment(0:2, rwi); export *:1 addr; rwi = rwi + 1; }
+# r0 (user stack pointer) - direct byte access without an EXTP/EXTS override
+IndexImmB: [rwi] is Counter=0 & ExtpEn=0 & ExtsEn=0 & rwi & rwi=0 & idx_imm=1 & idx_mode=0 { export *:1 rwi; }
+IndexImmB: [rwi^"+"] is Counter=0 & ExtpEn=0 & ExtsEn=0 & rwi & rwi=0 & idx_imm=1 & idx_mode=1 { local addr:2 = rwi; rwi = rwi + 1; export *:1 addr; }
+# Other registers - DPP, EXTP, and EXTS translation as for RwmIndB
+IndexImmB: [rwi] is idx_imm=1 & idx_mode=0 & rwi { local addr:3 = c166_reg_offset_addr(rwi, 0:2); export *:1 addr; }
+IndexImmB: [rwi^"+"] is idx_imm=1 & idx_mode=1 & rwi { local addr:3 = c166_reg_offset_addr(rwi, 0:2); export *:1 addr; rwi = rwi + 1; }
 IndexImmB: "#"^data3 is idx_imm=0 & data3 { export *[const]:1 data3; }
 
 
@@ -228,6 +233,13 @@ ShortMemAddrW: regoff is ExtrEn=0 & reg=0x06 & reg [ regoff = 0xFE00 + (2 * reg)
 ShortMemAddrW: regoff is ExtrEn=0 & reg=0x07 & reg [ regoff = 0xFE00 + (2 * reg); ] { export MDL; }
 ShortMemAddrW: regoff is ExtrEn=0 & reg=0x87 & reg [ regoff = 0xFE00 + (2 * reg); ] { export MDC; }
 ShortMemAddrW: regoff is ExtrEn=0 & reg=0x08 & reg [ regoff = 0xFE00 + (2 * reg); ] { export CP; }
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x09 & reg [ regoff = 0xFE00 + (2 * reg); ] { export SP; }
+# DPP0-3 and PSW are registers that address translation and the condition codes read
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x00 & reg [ regoff = 0xFE00 + (2 * reg); ] { export DPP0; }
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x01 & reg [ regoff = 0xFE00 + (2 * reg); ] { export DPP1; }
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x02 & reg [ regoff = 0xFE00 + (2 * reg); ] { export DPP2; }
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x03 & reg [ regoff = 0xFE00 + (2 * reg); ] { export DPP3; }
+ShortMemAddrW: regoff is ExtrEn=0 & reg=0x88 & reg [ regoff = 0xFE00 + (2 * reg); ] { export PSW; }
 
 BitoffAddr: regoff is ExtrEn=0 & bitoff_high_bit=0 & reg_high < 0xf & bitoff [ regoff = 0xFD00 + (2 * bitoff); ] { local tmp:3 = regoff; export *:2tmp; }
 BitoffAddr: regoff is ExtrEn=0 & bitoff_high_bit=1 & reg_high < 0xf & bitoff [ regoff = 0xFF00 + (2 * bitoff); ] { local tmp:3 = regoff; export *:2tmp; }
@@ -241,19 +253,24 @@ BitoffAddr: reg_low is reg_high=0xf & reg_low { export reg_low; }
 # shown/anchored at the real ZEROS/ONES register.
 BitoffAddr: regoff is ExtrEn=0 & reg=0x8e & bitoff [ regoff = 0xFF00 + (2 * bitoff); ] { export 0:2; }
 BitoffAddr: regoff is ExtrEn=0 & reg=0x8f & bitoff [ regoff = 0xFF00 + (2 * bitoff); ] { local tmp:2 = 0xffff; export tmp; }
+# PSW and MDC bits are bits of the registers that the flag and divide semantics use
+BitoffAddr: regoff is ExtrEn=0 & reg=0x88 & bitoff [ regoff = 0xFF00 + (2 * bitoff); ] { export PSW; }
+BitoffAddr: regoff is ExtrEn=0 & reg=0x87 & bitoff [ regoff = 0xFF00 + (2 * bitoff); ] { export MDC; }
 
 BitoffAddrZ: regoff is ExtrEn=0 & z_high_bit=0 & z < 0xf & bitaddr_z [ regoff = 0xFD00 + (2 * bitaddr_z); ] { local tmp:3 = regoff; export *:2tmp; }
 BitoffAddrZ: regoff is ExtrEn=0 & z_high_bit=1 & z < 0xf & bitaddr_z [ regoff = 0xFF00 + (2 * bitaddr_z); ] { local tmp:3 = regoff; export *:2tmp; }
 BitoffAddrZ: regoff is ExtrEn=1 & z_high_bit=1 & z < 0xf & bitaddr_z [ regoff = 0xF100 + (2 * bitaddr_z); ] { local tmp:3 = regoff; export *:2tmp; }
 BitoffAddrZ: z_2 is z=0xf & z_2 { export z_2; }
+BitoffAddrZ: regoff is ExtrEn=0 & z_high_bit=1 & bitaddr_z=0x08 & bitaddr_z [ regoff = 0xFF00 + (2 * bitaddr_z); ] { export PSW; }
+BitoffAddrZ: regoff is ExtrEn=0 & z_high_bit=1 & bitaddr_z=0x07 & bitaddr_z [ regoff = 0xFF00 + (2 * bitaddr_z); ] { export MDC; }
 
 
 SetAtomic: "#"^range is irang2 [ range = irang2 + 1; Counter = range; globalset(inst_start, Counter); ] { local tmp:1 = range:1; export tmp; }
 SetExtr: SetAtomic is SetAtomic [ ExtrEn = 1; globalset(inst_start, ExtrEn); ] { local NOP:1 = 0; }
-SetExtpInd: rwm, SetAtomic is rwm & SetAtomic [ ExtpEn = 1; globalset(inst_start, ExtpEn); Extp=0; globalset(inst_start, Extp); ] { local NOP:1 = 0; }
-SetExtp: page, SetAtomic is rwm=0 & SetAtomic; page [ ExtpEn = 1; globalset(inst_start, ExtpEn); Extp=page; globalset(inst_start, Extp); ] { local NOP:1 = 0; }
-SetExtsInd: rwm, SetAtomic is rwm & SetAtomic [ ExtsEn = 1; globalset(inst_start, ExtsEn); Exts=0; globalset(inst_start, Exts); ] { local NOP:1 = 0; }
-SetExts: seg, SetAtomic is rwm = 0 & SetAtomic; seg [ ExtsEn = 1; globalset(inst_start, ExtsEn); Exts=seg; globalset(inst_start, Exts); ] { local NOP:1 = 0; }
+SetExtpInd: rwm, SetAtomic is rwm & SetAtomic [ ExtpEn = 1; globalset(inst_start, ExtpEn); Extp=0; globalset(inst_start, Extp); ] { ExtpValue = rwm; }
+SetExtp: page, SetAtomic is rwm=0 & SetAtomic; page [ ExtpEn = 1; globalset(inst_start, ExtpEn); Extp=page; globalset(inst_start, Extp); ] { ExtpValue = page; }
+SetExtsInd: rwm, SetAtomic is rwm & SetAtomic [ ExtsEn = 1; globalset(inst_start, ExtsEn); Exts=0; globalset(inst_start, Exts); ] { ExtsValue = rwm:1; }
+SetExts: seg, SetAtomic is rwm = 0 & SetAtomic; seg [ ExtsEn = 1; globalset(inst_start, ExtsEn); Exts=seg; globalset(inst_start, Exts); ] { local latched:2 = seg; ExtsValue = latched:1; }
 ExtCountDec: is Counter=0 [ ExtrEn=0; globalset(inst_start, ExtrEn); ExtpEn=0; globalset(inst_start, ExtpEn); ExtsEn=0; globalset(inst_start, ExtsEn); Extp=0; globalset(inst_start, Extp); Exts=0; globalset(inst_start, Exts); ] { local NOP:1 = 0; }
 ExtCountDec: is Counter=1 [ Counter=0; globalset(inst_next, Counter); ExtpEn=0; globalset(inst_next, ExtpEn); ExtsEn=0; globalset(inst_next, ExtsEn); Extp=0; globalset(inst_next, Extp); Exts=0; globalset(inst_next, Exts); ] { local NOP:1 = 0; }
 ExtCountDec: is Counter!=0 & Counter!=1 [ Counter = Counter - 1; globalset(inst_start, Counter);] { local NOP:1 = 0; }
@@ -271,6 +288,12 @@ LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe0c & mem [ memoff = 0 + me
 LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe0e & mem [ memoff = 0 + mem; ] { export MDL; }
 LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xff0e & mem [ memoff = 0 + mem; ] { export MDC; }
 LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe10 & mem [ memoff = 0 + mem; ] { export CP; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe12 & mem [ memoff = 0 + mem; ] { export SP; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe00 & mem [ memoff = 0 + mem; ] { export DPP0; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe02 & mem [ memoff = 0 + mem; ] { export DPP1; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe04 & mem [ memoff = 0 + mem; ] { export DPP2; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xfe06 & mem [ memoff = 0 + mem; ] { export DPP3; }
+LongMemAddrW: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xff10 & mem [ memoff = 0 + mem; ] { export PSW; }
 LongMemAddrB: memoff is ExtsEn=0 & ExtpEn=0 & mem=0xff1e & mem [ memoff = 0 + mem; ] { local tmp:1 = 0xff; export tmp; }
 
 # Register-indirect accesses go through c166_reg_offset_addr so EXTP/EXTS overrides
@@ -1822,27 +1845,10 @@ define pcodeop __service_watchdog;
 
 # ------
 
-# SCXT SP, #data16 -- special case: save original SP before modifying
-:scxt ShortMemAddrW, DataImmW is ExtCountDec & op=0xC6 & reg_high=0xf & reg_low=0 & ShortMemAddrW; DataImmW {
-	local oldSP:2 = r0;
-	r0 = DataImmW;
-	local sp_push:3 = segment(0:2, oldSP - 2);
-	*:2 sp_push = oldSP;
-}
-
 # SCXT reg, #data16
 :scxt ShortMemAddrW, DataImmW is ExtCountDec & op=0xC6 & ShortMemAddrW; DataImmW {
 	Push(ShortMemAddrW);
 	ShortMemAddrW = DataImmW;
-}
-
-# SCXT SP, mem -- special case: save original SP before modifying
-:scxt ShortMemAddrW, LongMemAddrW is ExtCountDec & op=0xD6 & reg_high=0xf & reg_low=0 & ShortMemAddrW; LongMemAddrW {
-	local oldSP:2 = r0;
-	local newval:2 = LongMemAddrW;
-	r0 = newval;
-	local sp_push:3 = segment(0:2, oldSP - 2);
-	*:2 sp_push = oldSP;
 }
 
 # SCXT reg, mem

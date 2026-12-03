@@ -31,13 +31,12 @@ public class PcodeInject extends PcodeInjectLibrary {
 		super(l);
 		implementedOps = new HashMap<>();
 		implementedOps.put("GetPagedOffset", new GetPagedOffset("getPagedOffset", l, this.getUniqueBase()));
-		// GetPagedOffset doesn't use unique space (only emits COPY from constant)
-		// Reserve small gap just in case PcodeOpEmitter is extended later
-		uniqueBase += 0x10000;
+		// GetPagedOffset uses uniqueBase + ((addr >> 1) * 32) for a latched EXTP or EXTS page
+		uniqueBase += 0x10000000;
 		// SwitchLoad uses uniqueBase + ((addr >> 1) * 8) for full 24-bit address space
 		implementedOps.put("c166_switch_load", new SwitchLoad("c166_switch_load", l, this.getUniqueBase()));
-		uniqueBase += 0x1000000; // Reserve space for SwitchLoad
-		// RegOffsetAddr uses uniqueBase + ((addr >> 1) * 16) for [rwm+#imm] calculations
+		uniqueBase += 0x4000000; // Reserve space for SwitchLoad
+		// RegOffsetAddr uses uniqueBase + ((addr >> 1) * 128) for register-indirect address calculations
 		implementedOps.put("c166_reg_offset_addr", new RegOffsetAddr("c166_reg_offset_addr", l, this.getUniqueBase()));
 	}
 	

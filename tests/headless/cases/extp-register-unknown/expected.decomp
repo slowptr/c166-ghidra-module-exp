@@ -1,0 +1,7 @@
+===== 000000 =====
+
+undefined1 RESET_VECTOR(ushort param_1)
+
+{
+  return *(undefined1 *)((uint3)(param_1 & 0x3ff) * 0x4000 + 0x10);
+}
